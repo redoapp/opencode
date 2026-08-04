@@ -82,6 +82,9 @@ const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, EventV2.node, Location.node]), [[Location.node, locationLayer]]),
 )
 const itWithoutLocation = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, EventV2.node])))
+const itWithoutHistory = testEffect(
+  EventV2.layerWith({ persistDurableEvents: false }).pipe(Layer.provideMerge(AppNodeBuilder.build(Database.node))),
+)
 
 describe("EventV2", () => {
   it.effect("publishes events with the current location", () =>
@@ -397,6 +400,29 @@ describe("EventV2", () => {
       expect(rows).toHaveLength(1)
       expect(rows[0]?.type).toBe(EventV2.versionedType(SyncMessage.type, 1))
       expect(rows[0]?.aggregate_id).toBe(aggregateID)
+    }),
+  )
+
+  itWithoutHistory.effect("commits projections and sequences without retaining event history", () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2.Service
+      const { db } = yield* Database.Service
+      const aggregateID = EventV2.ID.create()
+      const projected = new Array<number>()
+      yield* events.project(SyncMessage, (event) =>
+        Effect.sync(() => {
+          projected.push(event.durable!.seq)
+        }),
+      )
+
+      yield* events.publish(SyncMessage, { id: aggregateID, text: "first" })
+      yield* events.publish(SyncMessage, { id: aggregateID, text: "second" })
+
+      expect(projected).toEqual([0, 1])
+      expect(yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, aggregateID)).all()).toEqual([])
+      expect(
+        yield* db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, aggregateID)).get(),
+      ).toMatchObject({ aggregate_id: aggregateID, seq: 1 })
     }),
   )
 
