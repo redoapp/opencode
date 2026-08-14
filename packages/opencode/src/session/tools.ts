@@ -406,7 +406,12 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
           )
           const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
             yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
-            return yield* Effect.promise(() => execute(args, opts))
+            return yield* Effect.promise(() =>
+              execute(args, {
+                ...opts,
+                toolCallId: McpCatalog.durableToolCallId(ctx.sessionID, ctx.messageID, opts.toolCallId),
+              }),
+            )
           }).pipe(
             Effect.withSpan("Tool.execute", {
               attributes: {

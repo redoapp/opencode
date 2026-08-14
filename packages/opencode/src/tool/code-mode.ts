@@ -148,7 +148,11 @@ const invokeChildTool = Effect.fn("CodeMode.invokeChildTool")(function* (input: 
     // Deliberately mirrors McpCatalog.convertTool's transport call so the MCP service stays free of tool-loop concerns.
     return yield* Effect.promise(async () => {
       const raw = await input.entry.tool.client.callTool(
-        { name: input.entry.tool.def.name, arguments: input.args },
+        {
+          name: input.entry.tool.def.name,
+          arguments: input.args,
+          _meta: { [McpCatalog.TOOL_CALL_ID_META_KEY]: input.callID },
+        },
         CallToolResultSchema,
         {
           resetTimeoutOnProgress: true,
@@ -216,15 +220,23 @@ export const CodeModeTool = Tool.define(
         const publish = () =>
           ctx.metadata({ title: CODE_MODE_TOOL, metadata: { toolCalls: calls.map((c) => ({ ...c })) } })
 
-        let childCalls = 0
+        const childOccurrences = new Map<string, number>()
         const callTool = (entry: CatalogEntry) => (input: unknown) =>
           Effect.gen(function* () {
-            childCalls += 1
+            const signature = McpCatalog.durableToolCallId(entry.key, input ?? {})
+            const occurrence = (childOccurrences.get(signature) ?? 0) + 1
+            childOccurrences.set(signature, occurrence)
             const result = yield* invokeChildTool({
               plugin,
               entry,
               args: (input ?? {}) as Record<string, unknown>,
-              callID: `${ctx.callID ?? entry.key}/${childCalls}`,
+              callID: McpCatalog.durableToolCallId(
+                ctx.sessionID,
+                ctx.messageID,
+                ctx.callID ?? CODE_MODE_TOOL,
+                signature,
+                occurrence,
+              ),
               ctx,
             })
             return projectMcpResult(result, (attachment: Attachment) => void attachments.push(attachment))

@@ -7,9 +7,16 @@ import {
 } from "@modelcontextprotocol/sdk/types.js"
 import { dynamicTool, jsonSchema, type JSONSchema7, type Tool } from "ai"
 import { Effect } from "effect"
+import { createHash } from "node:crypto"
+import { stableStringify } from "@/util/stable-stringify"
 
 const DEFAULT_TIMEOUT = 30_000
 const MAX_LIST_PAGES = 1_000
+export const TOOL_CALL_ID_META_KEY = "redo.dev/tool-call-id"
+
+export function durableToolCallId(...parts: unknown[]) {
+  return createHash("sha256").update(stableStringify(parts)).digest("hex")
+}
 
 const TolerantListToolsResultSchema = ListToolsResultSchema.extend({
   tools: ToolSchema.omit({ outputSchema: true }).array(),
@@ -55,6 +62,7 @@ export function convertTool(mcpTool: MCPToolDef, client: Client, timeout?: numbe
         {
           name: mcpTool.name,
           arguments: (args || {}) as Record<string, unknown>,
+          _meta: { [TOOL_CALL_ID_META_KEY]: options.toolCallId },
         },
         CallToolResultSchema,
         {

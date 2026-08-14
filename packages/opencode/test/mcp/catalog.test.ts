@@ -8,9 +8,12 @@ import { Effect } from "effect"
 
 const options = { toolCallId: "call_mcp", abortSignal: new AbortController().signal } as any
 
-function clientReturning(result: unknown) {
+function clientReturning(result: unknown, onCall?: (input: unknown) => void) {
   return {
-    callTool: async () => result,
+    callTool: async (input: unknown) => {
+      onCall?.(input)
+      return result
+    },
   } as unknown as Client
 }
 
@@ -48,6 +51,40 @@ describe("McpCatalog.convertTool", () => {
       content: [{ type: "text", text: JSON.stringify(structuredContent) }],
     })
   })
+
+  test("forwards the durable tool call id as MCP metadata", async () => {
+    let request: unknown
+    const converted = McpCatalog.convertTool(
+      mcpTool(),
+      clientReturning({ content: [] }, (input) => {
+        request = input
+      }),
+    )
+
+    await converted.execute?.({}, options)
+
+    expect(request).toMatchObject({
+      _meta: { [McpCatalog.TOOL_CALL_ID_META_KEY]: "call_mcp" },
+    })
+  })
+})
+
+test("durable tool call ids are canonical and scoped to the OpenCode turn", () => {
+  const first = McpCatalog.durableToolCallId("session-1", "message-1", "call-1", { b: 2, a: 1 })
+  const reordered = McpCatalog.durableToolCallId("session-1", "message-1", "call-1", { a: 1, b: 2 })
+  const anotherMessage = McpCatalog.durableToolCallId("session-1", "message-2", "call-1", { a: 1, b: 2 })
+
+  expect(reordered).toBe(first)
+  expect(anotherMessage).not.toBe(first)
+})
+
+test("durable tool call ids match JSON wire semantics", () => {
+  expect(McpCatalog.durableToolCallId({ optional: undefined })).toBe(McpCatalog.durableToolCallId({}))
+  expect(McpCatalog.durableToolCallId({ optional: null })).not.toBe(McpCatalog.durableToolCallId({}))
+  expect(McpCatalog.durableToolCallId([undefined])).toBe(McpCatalog.durableToolCallId([null]))
+  expect(McpCatalog.durableToolCallId({ nested: { é: 1, z: 2 }, list: [{ b: 2, a: 1 }] })).toBe(
+    McpCatalog.durableToolCallId({ list: [{ a: 1, b: 2 }], nested: { z: 2, é: 1 } }),
+  )
 })
 
 test("preserves output schema validation across paginated tool discovery", async () => {
