@@ -22,6 +22,8 @@ import { Cause, Effect, Exit, Layer } from "effect"
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 
 const SERVER = "fixtures"
+let lastCallMeta: Record<string, unknown> | undefined
+let observedCalls: Array<{ args: Record<string, unknown>; meta: Record<string, unknown> | undefined }> = []
 
 const ctx: Tool.Context = {
   sessionID: SessionID.make("ses_code-mode-int"),
@@ -123,9 +125,12 @@ let description: string
 async function buildTool() {
   const server = new Server({ name: SERVER, version: "1.0.0" }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOL_DEFS }))
-  server.setRequestHandler(CallToolRequestSchema, async (req) =>
-    handleCall(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>),
-  )
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    lastCallMeta = req.params._meta
+    const args = req.params.arguments ?? {}
+    observedCalls.push({ args, meta: req.params._meta })
+    return handleCall(req.params.name, args)
+  })
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   await server.connect(serverTransport)
@@ -196,6 +201,50 @@ describe("code mode integration (real MCP server)", () => {
       { tool: "fixtures.get_text", status: "completed", input: { name: "world" } },
     ])
     expect(out.attachments).toBeUndefined()
+  })
+
+  test("forwards a stable child call id as MCP metadata", async () => {
+    await run("return await tools.fixtures.get_text({ name: 'identity' })")
+
+    expect(lastCallMeta).toMatchObject({
+      [McpCatalog.TOOL_CALL_ID_META_KEY]: McpCatalog.durableToolCallId(
+        ctx.sessionID,
+        ctx.messageID,
+        ctx.callID,
+        McpCatalog.durableToolCallId("fixtures_get_text", { name: "identity" }),
+        1,
+      ),
+    })
+  })
+
+  test("keeps child identities stable when invocation order changes", async () => {
+    observedCalls = []
+    await run(
+      "return await Promise.all([tools.fixtures.get_text({ name: 'first' }), tools.fixtures.get_text({ name: 'second' })])",
+    )
+    const firstRun = new Map(
+      observedCalls.map((call) => [call.args.name, call.meta?.[McpCatalog.TOOL_CALL_ID_META_KEY]]),
+    )
+
+    observedCalls = []
+    await run(
+      "return await Promise.all([tools.fixtures.get_text({ name: 'second' }), tools.fixtures.get_text({ name: 'first' })])",
+    )
+    const secondRun = new Map(
+      observedCalls.map((call) => [call.args.name, call.meta?.[McpCatalog.TOOL_CALL_ID_META_KEY]]),
+    )
+
+    expect(secondRun).toEqual(firstRun)
+  })
+
+  test("gives repeated identical child calls distinct identities", async () => {
+    observedCalls = []
+    await run(
+      "return await Promise.all([tools.fixtures.get_text({ name: 'same' }), tools.fixtures.get_text({ name: 'same' })])",
+    )
+
+    const identities = observedCalls.map((call) => call.meta?.[McpCatalog.TOOL_CALL_ID_META_KEY])
+    expect(new Set(identities).size).toBe(2)
   })
 
   test("exposes structured data natively from a tool with an outputSchema", async () => {
